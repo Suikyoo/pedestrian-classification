@@ -13,6 +13,10 @@ static const char *TAG = "led";
 
 static led_strip_handle_t s_strip;
 static int64_t s_alert_until_us;
+static esp_timer_handle_t s_setup_timer;
+static led_setup_t s_setup_pattern;
+static volatile bool s_setup_active; /* inference indications are suppressed while true */
+static bool s_setup_phase;
 
 static void show(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -43,8 +47,47 @@ esp_err_t led_init(void)
     return ESP_OK;
 }
 
+static void setup_tick(void *arg)
+{
+    s_setup_phase = !s_setup_phase;
+    if (s_setup_pattern == LED_SETUP_HOLD) {
+        show(s_setup_phase ? LEVEL : 0, s_setup_phase ? LEVEL : 0, 0);
+    } else {
+        show(0, 0, s_setup_phase ? LEVEL : 2);
+    }
+}
+
+void led_setup_on(led_setup_t pattern)
+{
+    if (s_strip == NULL) {
+        return;
+    }
+    if (s_setup_timer == NULL) {
+        const esp_timer_create_args_t args = {.callback = setup_tick, .name = "led_setup"};
+        if (esp_timer_create(&args, &s_setup_timer) != ESP_OK) {
+            return;
+        }
+    }
+    esp_timer_stop(s_setup_timer);
+    s_setup_pattern = pattern;
+    s_setup_active = true;
+    esp_timer_start_periodic(s_setup_timer, pattern == LED_SETUP_HOLD ? 120 * 1000 : 800 * 1000);
+}
+
+void led_setup_off(void)
+{
+    if (s_setup_timer != NULL) {
+        esp_timer_stop(s_setup_timer);
+    }
+    s_setup_active = false;
+    show(0, 0, 0);
+}
+
 void led_person(bool seen)
 {
+    if (s_setup_active) {
+        return;
+    }
     if (esp_timer_get_time() < s_alert_until_us) {
         return; /* keep the alert colour visible */
     }
@@ -53,6 +96,9 @@ void led_person(bool seen)
 
 void led_alert(void)
 {
+    if (s_setup_active) {
+        return;
+    }
     s_alert_until_us = esp_timer_get_time() + ALERT_HOLD_US;
     show(LEVEL, 0, 0);
 }

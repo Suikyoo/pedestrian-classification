@@ -17,17 +17,29 @@ menu "Pedestrian Edge"
     endchoice
 
     config WIFI_SSID
-        string "Wi-Fi SSID"
+        string "Development seed: Wi-Fi SSID"
         default ""
         depends on NET_BACKEND_WIFI
+        help
+            Used only when no valid credentials are stored on the device. Leave it empty in production
+            builds: the device then starts in Provisioning Mode on first boot and the Installer enters
+            the network from a phone.
 
     config WIFI_PASSWORD
-        string "Wi-Fi password (empty = open network)"
+        string "Development seed: Wi-Fi password (empty = open network)"
         default ""
         depends on NET_BACKEND_WIFI
 
+    config SETUP_AP_SALT
+        string "Secret salt for the Setup Network password"
+        default "pedalert-dev-salt"
+        help
+            The Setup Network password is derived from the device MAC and this salt. Change it for
+            production builds and keep it private; tools/setup_password.py prints the label password for
+            a MAC with the same salt.
+
     config MQTT_URI
-        string "MQTT broker URI"
+        string "MQTT broker URI (default shown in the setup portal)"
         default "wss://pedestrian-detection.suikyoo.xyz:443/mqtt"
         help
             wss://host:443/mqtt through Cloudflare Tunnel, or for bench tests

@@ -43,7 +43,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-esp_err_t net_start(void)
+esp_err_t net_start(const netcfg_t *cfg)
 {
     s_events = xEventGroupCreate();
     backoff_reset(&s_backoff);
@@ -56,24 +56,22 @@ esp_err_t net_start(void)
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM)); /* credentials live in netcfg_store only */
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
 
     wifi_config_t wc = {0};
-    strlcpy((char *)wc.sta.ssid, CONFIG_WIFI_SSID, sizeof wc.sta.ssid);
-    strlcpy((char *)wc.sta.password, CONFIG_WIFI_PASSWORD, sizeof wc.sta.password);
-    wc.sta.threshold.authmode = strlen(CONFIG_WIFI_PASSWORD) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    strlcpy((char *)wc.sta.ssid, cfg->wifi_ssid, sizeof wc.sta.ssid);
+    strlcpy((char *)wc.sta.password, cfg->wifi_pass, sizeof wc.sta.password);
+    wc.sta.threshold.authmode = cfg->wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     /* Modem sleep: the radio wakes at each DTIM beacon. Uploads start immediately; only
      * incoming commands wait up to one beacon interval. Cuts radio power and heat. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
-    if (CONFIG_WIFI_SSID[0] == '\0') {
-        ESP_LOGE(TAG, "WIFI_SSID is empty: set it in menuconfig > Pedestrian Edge");
-    }
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(TAG, "connecting to \"%s\"", CONFIG_WIFI_SSID);
+    ESP_LOGI(TAG, "connecting to \"%s\"", cfg->wifi_ssid);
     return ESP_OK;
 }
 

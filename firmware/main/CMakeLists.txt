@@ -10,7 +10,11 @@ set(srcs
     "led.c"
     "status.c"
     "detect.cpp"
-    "event.c")
+    "event.c"
+    "netcfg_store.c"
+    "provision.c"
+    "dns_catchall.c"
+    "prov_button.c")
 
 # Exactly one network backend implements net.h.
 if(CONFIG_NET_BACKEND_WIFI)
@@ -19,6 +23,8 @@ endif()
 
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."
+                       EMBED_TXTFILES "assets/portal.html"
                        REQUIRES core driver esp_wifi esp_netif esp_event esp_timer
                                 nvs_flash mqtt mbedtls lwip efuse esp_partition
+                                esp_http_server json
                        EMBED_FILES "assets/alert.raw")

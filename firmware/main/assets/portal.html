@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device setup</title>
+<style>
+:root{--ground:#f6f6f2;--surface:#fff;--ink:#182844;--muted:#536078;--rule:#cbd0db;--plate:#1d304f;--accent:#615a91;--wash:#f0f0f7;--alarm:#ab4438;--alarm-wash:#f9ebe7;--focus:#5449b0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.45 system-ui,Arial,sans-serif}
+main{max-width:30rem;margin:0 auto;padding:20px 16px 48px}
+header{background:var(--plate);color:#fff;padding:18px 16px}
+header h1{margin:0 auto;max-width:30rem;font-size:1.25rem;font-weight:650;letter-spacing:.01em}
+header p{margin:2px auto 0;max-width:30rem;color:#c9c9e4;font-size:.9rem}
+section{background:var(--surface);border:1px solid var(--rule);border-radius:6px;padding:16px;margin-top:16px}
+h2{margin:0 0 10px;font-size:1rem}
+label{display:block;font-size:.85rem;color:var(--muted);margin:12px 0 4px}
+input,select,button{font:inherit;width:100%;min-height:44px;border-radius:4px;border:1px solid var(--rule);padding:8px 10px;background:#fff;color:var(--ink)}
+input:focus,select:focus,button:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+button{cursor:pointer;background:var(--plate);color:#fff;border-color:var(--plate);font-weight:600;margin-top:16px}
+button.quiet{background:#fff;color:var(--ink);border-color:var(--rule);font-weight:500}
+button.danger{background:#fff;color:var(--alarm);border-color:var(--alarm)}
+button:disabled{opacity:.55;cursor:default}
+.row{display:flex;gap:8px;align-items:flex-end}.row>*:first-child{flex:1}.row button{width:auto;margin:0;padding:8px 14px}
+.note{color:var(--muted);font-size:.85rem;margin:6px 0 0}
+#msg{margin-top:14px;padding:10px 12px;border-radius:4px;background:var(--wash);border-left:4px solid var(--accent);display:none}
+#msg.bad{background:var(--alarm-wash);border-color:var(--alarm)}
+#msg.good{border-color:#2f7a4a}
+.saved{margin:0 0 4px;color:var(--muted);font-size:.9rem}
+.hide{display:none}
+</style>
+</head>
+<body>
+<header><h1>Device setup</h1><p id="who">Connect this device to the internet</p></header>
+<main>
+<section>
+  <p class="saved hide" id="saved"></p>
+  <h2>Wi-Fi network</h2>
+  <div class="row">
+    <div><label for="net" style="margin-top:0">Nearby networks</label><select id="net"><option value="">Scanning...</option></select></div>
+    <button type="button" class="quiet" id="rescan">Rescan</button>
+  </div>
+  <div id="manual" class="hide"><label for="ssid">Network name</label><input id="ssid" autocomplete="off" autocapitalize="none" maxlength="32"></div>
+  <label for="pass">Password</label>
+  <input id="pass" type="password" autocomplete="off" maxlength="64">
+  <p class="note">Leave the password empty for an open network. Only 2.4 GHz networks work.</p>
+  <label for="uri">Broker address</label>
+  <input id="uri" autocomplete="off" autocapitalize="none" maxlength="128" placeholder="wss://host:443/mqtt">
+  <button type="button" id="go">Connect and save</button>
+  <div id="msg" role="status" aria-live="polite"></div>
+</section>
+<section class="hide" id="forgetbox">
+  <h2>Move to another site</h2>
+  <p class="note">Removes the saved network. The device restarts and waits for a new one.</p>
+  <button type="button" class="danger" id="forget">Forget saved network</button>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const OTHER='__hidden_network__';
+let busy=false;
+function say(t,k){const m=$('msg');m.textContent=t;m.className=k||'';m.style.display=t?'block':'none'}
+function ssidValue(){return $('net').value===OTHER||$('net').value===''?$('ssid').value:$('net').value}
+async function api(path,opts){const r=await fetch(path,opts);let j={};try{j=await r.json()}catch(e){}return{ok:r.ok,j}}
+async function scan(){
+  const sel=$('net');sel.innerHTML='<option value="">Scanning...</option>';$('rescan').disabled=true;
+  try{
+    const {j}=await api('/scan');const keep=sel.dataset.saved||'';
+    sel.innerHTML='<option value="">Choose a network</option>';
+    (j.networks||[]).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+(n.secure?'':' (open)')+'  '+n.rssi+' dBm';sel.appendChild(o)});
+    const o=document.createElement('option');o.value=OTHER;o.textContent='Hidden network...';sel.appendChild(o);
+    if(keep&&[...sel.options].some(x=>x.value===keep))sel.value=keep;
+  }catch(e){sel.innerHTML='<option value="">Scan failed, use Rescan</option><option value="'+OTHER+'">Hidden network...</option>'}
+  $('rescan').disabled=false;sync();
+}
+function sync(){$('manual').classList.toggle('hide',$('net').value!==OTHER)}
+async function info(){
+  try{
+    const {j}=await api('/info');
+    if(j.name)$('who').textContent='Connected to '+j.name;
+    $('uri').value=j.mqtt_uri||'';
+    if(j.saved_ssid){$('saved').textContent='Saved network: '+j.saved_ssid+' (password hidden). Saving replaces it.';$('saved').classList.remove('hide');$('forgetbox').classList.remove('hide');$('net').dataset.saved=j.saved_ssid}
+  }catch(e){}
+}
+async function poll(){
+  for(let i=0;i<60;i++){
+    await new Promise(r=>setTimeout(r,1000));
+    try{
+      const {j}=await api('/status');
+      if(j.state==='ok'){say('Connected and saved. The device is restarting; you can close this page.','good');return}
+      if(j.state==='fail'){say(j.message||'Could not connect.','bad');busy=false;$('go').disabled=false;return}
+      say('Connecting to the network...');
+    }catch(e){say('Waiting for the device. If this phone left the setup network, rejoin it.')}
+  }
+  say('No answer from the device. Rejoin the setup network and reload this page.','bad');busy=false;$('go').disabled=false;
+}
+$('go').onclick=async()=>{
+  if(busy)return;const ssid=ssidValue();
+  if(!ssid.trim()){say('Choose a network first.','bad');return}
+  busy=true;$('go').disabled=true;say('Sending...');
+  try{
+    const {ok,j}=await api('/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,password:$('pass').value,mqtt_uri:$('uri').value.trim()})});
+    if(!ok){say(j.error||'The device rejected these settings.','bad');busy=false;$('go').disabled=false;return}
+  }catch(e){}
+  poll();
+};
+$('forget').onclick=async()=>{
+  if(!confirm('Forget the saved network? The device will restart and wait for a new one.'))return;
+  try{await api('/forget',{method:'POST'})}catch(e){}
+  say('Network forgotten. The device is restarting.','good');
+};
+$('net').onchange=sync;$('rescan').onclick=scan;
+info().then(scan);
+</script>
+</body>
+</html>

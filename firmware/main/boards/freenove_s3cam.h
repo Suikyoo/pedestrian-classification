@@ -23,6 +23,10 @@
 /* PWM into the RC filter and PAM8403. Free of camera, SD (38-40), RGB LED (48), USB (19/20). */
 #define BOARD_AUDIO_GPIO 14
 
+/* Provisioning Button: the BOOT button (active low). Holding it while the firmware runs opens
+ * Provisioning Mode. Holding it at power-on or reset enters USB download mode instead. */
+#define BOARD_PROV_BUTTON_GPIO 0
+
 /* On-board WS2812 RGB LED. */
 #define BOARD_LED_GPIO 48
 

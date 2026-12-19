@@ -5,6 +5,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "mqtt_client.h"
+#include "netcfg_store.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "mqtt_link";
@@ -78,12 +79,11 @@ esp_err_t mqtt_link_start(const char *device_id, const mqtt_link_handlers_t *han
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (strstr(CONFIG_MQTT_URI, "example.com") != NULL) {
-        ESP_LOGW(TAG, "MQTT_URI is still the example value: set it in menuconfig > Pedestrian Edge");
-    }
+    netcfg_t net;
+    netcfg_store_get(&net);
 
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = CONFIG_MQTT_URI,
+        .broker.address.uri = net.mqtt_uri,
         .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
         .credentials.client_id = s_id,
         .credentials.username = CONFIG_MQTT_USERNAME[0] ? CONFIG_MQTT_USERNAME : NULL,
@@ -105,7 +105,7 @@ esp_err_t mqtt_link_start(const char *device_id, const mqtt_link_handlers_t *han
         return ESP_FAIL;
     }
     esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, on_event, NULL);
-    ESP_LOGI(TAG, "device id %s, broker %s", s_id, CONFIG_MQTT_URI);
+    ESP_LOGI(TAG, "device id %s, broker %s", s_id, net.mqtt_uri);
     return esp_mqtt_client_start(s_client);
 }
 
