@@ -68,7 +68,7 @@ PSRAM; the module marking is printed on its metal shield). For **N8R8**, change
 `sdkconfig.defaults` before `set-target`, or set it in menuconfig under
 *Serial flasher config → Flash size*.
 
-### 4. Configure Wi-Fi and the broker
+### 4. Configure the build
 
 ```sh
 idf.py menuconfig
@@ -80,15 +80,18 @@ Open **Pedestrian Edge** and set:
 |---|---|
 | Board | Freenove ESP32-S3-WROOM CAM (only choice for now) |
 | Network backend | Wi-Fi (only choice for now) |
-| Wi-Fi SSID / Wi-Fi password | your network (empty password = open network; 2.4 GHz only) |
-| MQTT broker URI | see "MQTT URI choices" below |
+| Secret salt for the Setup Network password | change it for production builds and keep it private (see "Setting up a device") |
+| MQTT broker URI | the default shown in the setup page; see "MQTT URI choices" below |
 | MQTT username / MQTT password | leave empty unless broker auth is enabled |
 | Firmware version | reported in `{id}/status`; change when you release |
+| Development seed: Wi-Fi SSID / password | leave **empty** for production builds (see below) |
 
 Save with `S`, quit with `Q`. Settings live in `sdkconfig`.
 
-To keep credentials out of interactive menus, put them in a git-ignored file
-instead, for example `sdkconfig.local`:
+The Wi-Fi network is no longer baked into the firmware: the Installer enters it from a phone
+(next section). For bench work you can seed a network at build time. The seed is used only
+when no valid credentials are stored on the device, so a device that was set up through the
+phone keeps its own network. Put it in a git-ignored file, for example `sdkconfig.local`:
 
 ```
 CONFIG_WIFI_SSID="my-network"
@@ -101,6 +104,9 @@ and build with both default files (delete `sdkconfig` first so they apply):
 ```sh
 idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.local" set-target esp32s3
 ```
+
+A device built with a seed never enters Provisioning Mode on first boot, and "Forget saved
+network" falls back to the seed after the restart. Leave the seed empty for anything you ship.
 
 ### 5. Build
 
@@ -129,7 +135,10 @@ idf.py -p COM5 flash monitor
 Exit the monitor with `Ctrl+]`. If flashing cannot connect, hold **BOOT**, tap
 **RST**, release **BOOT**, and run the command again.
 
-The log should show, in order: `config_store`, `audio: ready: 19200-byte clip on
+A device with no stored network (and a build with no seed) starts in Provisioning Mode
+instead: the log shows `provision: Provisioning Mode: join Wi-Fi "PedAlert-XXXX"` and the
+device MAC. Set it up as described in "Setting up a device", then the log should show, in
+order: `config_store`, `audio: ready: 19200-byte clip on
 GPIO 14`, `net_wifi: got ip ...`, `mqtt_link: connected`, and
 `main: running as <id>`. `<id>` is the device ID used by the server, the CLI and
 the dashboard.
@@ -173,13 +182,54 @@ These are the spots the code review could not confirm without a compiler:
 | `PSRAM ID read error` / boot loop at start | The module has no octal PSRAM or a different size. Check the module marking (N8R8 / N16R8) and the PSRAM mode in menuconfig (*Component config → ESP PSRAM*). |
 | `Detected size(8192k) smaller than the size in the binary image header(16384k)` (or the reverse) | Flash size in `sdkconfig.defaults` does not match the module; see step 3. |
 | `Camera init failed` | Reseat the camera ribbon (contacts facing the board) and power-cycle. The firmware retries and reboots after 5 failed captures. |
-| Wi-Fi never connects | SSID is empty or wrong (the log says `WIFI_SSID is empty`), or the network is 5 GHz only. |
-| `MQTT_URI is still the example value` | Set the broker URI in menuconfig (step 4). |
+| Wi-Fi never connects | The saved password is wrong or the network is 5 GHz only. Hold BOOT for 5 s (device running, not at reset) and enter it again. |
+| Setup Network does not appear | The device has a saved network (or the build has a development seed), so it started in normal mode. Hold BOOT for 5 s while it runs. |
+| Phone joins the Setup Network but no page opens | Browse to `http://192.168.4.1/`. Turn off mobile data / VPN on the phone; some phones prefer cellular for "no internet" networks. |
+| Setup page rejects the broker address | It must start with `mqtt://`, `mqtts://`, `ws://` or `wss://` and name a host. |
 | `Failed to resolve component 'espressif/pedestrian_detect'` | Run `idf.py add-dependency "espressif/pedestrian_detect"` with internet access, then build. |
 | `pedestrian_det partition is empty` at boot | The model was not flashed. Run `idf.py flash` (not `app-flash`). |
 | `detect: ... inference` well above 250 ms | Check that `sdkconfig` has `CONFIG_COMPILER_OPTIMIZATION_PERF=y` and 64 KB data cache; delete `sdkconfig` and rebuild if it came from older defaults. |
 | `detect_ok:false` or slow detection after choosing `frame_size` above VGA | Detection decodes the full frame into PSRAM (SXGA/UXGA need 4-6 MB and take much longer). Keep `frame_size` at VGA or below while alerts matter. |
 | Watchdog reboots during large frame uploads | Lower `frame_size` or raise `jpeg_quality` with `python -m master.cli config <id> ...`. |
+
+## Setting up a device (Wi-Fi and broker)
+
+A device with no saved network starts in **Provisioning Mode**: it broadcasts a private Wi-Fi network (the
+**Setup Network**) and serves a setup page. Camera, detection and MQTT do not run, and the megaphone relay
+stays off. Terms are defined in `GLOSSARY.md`; the design is in
+`docs/superpowers/specs/2026-12-19-device-provisioning-design.md`.
+
+**Label.** The Setup Network is named `PedAlert-<last 4 hex digits of the MAC>`. Its password is derived from the
+MAC and the build's secret salt (`CONFIG_SETUP_AP_SALT`), so print it on the device's label when you flash it:
+
+```sh
+python tools/setup_password.py aa:bb:cc:dd:ee:ff --salt "<the salt of the flashed build>"
+```
+
+The MAC is printed in the boot log of Provisioning Mode (`device MAC ...`). Without `--salt` the script uses the
+development default, which matches a build that did not change the salt.
+
+**Installer steps.**
+
+1. Power the device. Within a few seconds join `PedAlert-XXXX` from a phone with the label password.
+2. The setup page opens by itself (otherwise browse to `http://192.168.4.1/`).
+3. Pick the Wi-Fi network from the list (or *Hidden network...*), enter its password and the broker address, and
+   press **Connect and save**. 2.4 GHz networks only.
+4. The device tests the connection first and saves only if it works; a wrong password is reported and nothing is
+   saved. On success the device restarts into normal mode. During the test the phone may briefly drop off the
+   Setup Network (the radio moves to the target network's channel); the page keeps waiting and picks up again.
+
+With no activity for 10 minutes the device restarts: back to normal mode if a network is saved, otherwise back to
+Provisioning Mode.
+
+**Changing the network later.** While the device is running, hold the **BOOT** button for 5 seconds. The LED
+blinks fast yellow while you hold, then the device restarts into Provisioning Mode (slow blue pulse). The page
+shows the saved network name but never its password; saving replaces everything, and doing nothing keeps the
+old network. Holding BOOT while *powering on or resetting* does not do this: it puts the ESP32-S3 into USB
+download mode.
+
+**Moving a device to another site.** In the setup page press **Forget saved network**. The device restarts and
+waits for a new network.
 
 ## Alert sound
 
@@ -200,7 +250,18 @@ Run in order; each step depends on the previous one.
 1. `idf.py build` succeeds with no warnings in `main/` or `components/core/`.
 2. Boot log shows `config_store: ...`, `audio: ready: 19200-byte clip on GPIO 14`,
    `detect: model loaded in ... ms`, no camera error.
-3. `net_wifi: got ip ...` within 10 s; unplug the AP → `disconnected, retry in 5000 ms`, then 10000, 30000.
+3. First boot of a build with an empty seed: log shows `no network credentials` and
+   `provision: Provisioning Mode`; the Setup Network `PedAlert-XXXX` appears and a phone can join it with the label
+   password (`tools/setup_password.py`). The setup page opens by itself.
+   - A wrong Wi-Fi password is reported ("Wrong password for this network") and nothing is saved (reload the page:
+     the saved network is still empty).
+   - A correct one is saved, the device restarts, and `net_wifi: got ip ...` follows within 10 s.
+   - Leave a freshly provisioned-blank device alone for 10 minutes: it restarts and the Setup Network comes back.
+   - Normal mode: hold BOOT for 5 s: the LED blinks fast yellow, the device restarts into Provisioning Mode, the saved
+     network name is shown without its password. Release early (under 5 s): nothing happens. Wait 10 minutes without
+     saving: it restarts into normal mode on the old network.
+   - **Forget saved network** restarts the device into Provisioning Mode.
+   Then, in normal mode, `net_wifi: got ip ...` within 10 s; unplug the AP → `disconnected, retry in 5000 ms`, then 10000, 30000.
 4. `mqtt_link: connected` and `main: running as <id>`. On the PC:
    `mosquitto_sub -t '<id>/#' -v` shows `<id>/online 1` and `<id>/status {...}` with
    `"detect_ok":true` and the detection settings.
