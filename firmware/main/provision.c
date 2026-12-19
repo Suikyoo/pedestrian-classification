@@ -43,6 +43,18 @@ static char s_ap_ssid[SETUP_AP_SSID_SIZE];
 static volatile int64_t s_last_activity_us;
 static esp_timer_handle_t s_test_timer, s_restart_timer, s_idle_timer;
 
+/* Scan results. A scan takes the radio off the setup network's channel for a few seconds, which can drop the
+ * phone, so it runs in its own task and /scan only ever reads this cache. Guarded by s_lock. */
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    bool secure;
+} scan_net_t;
+static scan_net_t s_nets[SCAN_MAX];
+static int s_net_count;
+static bool s_scanning;
+static bool s_scan_failed;
+
 static void touch(void)
 {
     s_last_activity_us = esp_timer_get_time();
@@ -210,50 +222,93 @@ static esp_err_t h_status(httpd_req_t *req)
     return send_json(req, "200 OK", o);
 }
 
+static void scan_task(void *arg)
+{
+    wifi_scan_config_t sc = {0};
+    esp_err_t err = esp_wifi_scan_start(&sc, true);
+    scan_net_t found[SCAN_MAX];
+    int count = 0;
+    if (err == ESP_OK) {
+        uint16_t n = 0;
+        esp_wifi_scan_get_ap_num(&n);
+        if (n > 40) {
+            n = 40;
+        }
+        wifi_ap_record_t *recs = calloc(n ? n : 1, sizeof *recs);
+        if (recs != NULL && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+            for (uint16_t i = 0; i < n && count < SCAN_MAX; i++) { /* sorted by signal, strongest first */
+                const char *ssid = (const char *)recs[i].ssid;
+                bool dup = ssid[0] == '\0';
+                for (int j = 0; j < count && !dup; j++) {
+                    dup = strcmp(found[j].ssid, ssid) == 0;
+                }
+                if (!dup) {
+                    strlcpy(found[count].ssid, ssid, sizeof found[count].ssid);
+                    found[count].rssi = recs[i].rssi;
+                    found[count].secure = recs[i].authmode != WIFI_AUTH_OPEN;
+                    count++;
+                }
+            }
+        } else {
+            err = ESP_FAIL;
+        }
+        free(recs);
+    } else {
+        ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(err));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (err == ESP_OK) {
+        memcpy(s_nets, found, sizeof found);
+        s_net_count = count;
+    }
+    s_scan_failed = err != ESP_OK;
+    s_scanning = false;
+    xSemaphoreGive(s_lock);
+    vTaskDelete(NULL);
+}
+
+/* Starts a background scan unless one is running or a connection test owns the radio. */
+static void scan_kick(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool start = !s_scanning && s_state != ST_TESTING;
+    if (start) {
+        s_scanning = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (start && xTaskCreate(scan_task, "prov_scan", 6144, NULL, 4, NULL) != pdPASS) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_scanning = false;
+        s_scan_failed = true;
+        xSemaphoreGive(s_lock);
+    }
+}
+
+/* Never waits for the radio: returns the cached list and whether a scan is still running. */
 static esp_err_t h_scan(httpd_req_t *req)
 {
     touch();
     cJSON *o = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(o, "networks");
-    if (get_state(NULL, 0) != ST_TESTING) {
-        wifi_scan_config_t sc = {0};
-        if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
-            uint16_t n = 0;
-            esp_wifi_scan_get_ap_num(&n);
-            if (n > 40) {
-                n = 40;
-            }
-            wifi_ap_record_t *recs = calloc(n ? n : 1, sizeof *recs);
-            if (recs != NULL && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
-                int added = 0;
-                for (uint16_t i = 0; i < n && added < SCAN_MAX; i++) { /* sorted by signal, strongest first */
-                    const char *ssid = (const char *)recs[i].ssid;
-                    if (ssid[0] == '\0') {
-                        continue;
-                    }
-                    bool dup = false;
-                    for (int j = 0; j < cJSON_GetArraySize(arr); j++) {
-                        const cJSON *e = cJSON_GetArrayItem(arr, j);
-                        if (strcmp(cJSON_GetObjectItem(e, "ssid")->valuestring, ssid) == 0) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if (dup) {
-                        continue;
-                    }
-                    cJSON *e = cJSON_CreateObject();
-                    cJSON_AddStringToObject(e, "ssid", ssid);
-                    cJSON_AddNumberToObject(e, "rssi", recs[i].rssi);
-                    cJSON_AddBoolToObject(e, "secure", recs[i].authmode != WIFI_AUTH_OPEN);
-                    cJSON_AddItemToArray(arr, e);
-                    added++;
-                }
-            }
-            free(recs);
-        }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < s_net_count; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "ssid", s_nets[i].ssid);
+        cJSON_AddNumberToObject(e, "rssi", s_nets[i].rssi);
+        cJSON_AddBoolToObject(e, "secure", s_nets[i].secure);
+        cJSON_AddItemToArray(arr, e);
     }
+    cJSON_AddBoolToObject(o, "scanning", s_scanning);
+    cJSON_AddBoolToObject(o, "failed", s_scan_failed);
+    xSemaphoreGive(s_lock);
     return send_json(req, "200 OK", o);
+}
+
+static esp_err_t h_rescan(httpd_req_t *req)
+{
+    touch();
+    scan_kick();
+    return h_scan(req);
 }
 
 static int read_body(httpd_req_t *req, char *buf, size_t cap)
@@ -317,6 +372,7 @@ static esp_err_t h_connect(httpd_req_t *req)
     if (busy) {
         return send_error(req, "409 Conflict", "Already connecting.");
     }
+    esp_wifi_scan_stop(); /* a scan in progress would block the connection */
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(150));
     wifi_config_t wc = {0};
@@ -370,6 +426,7 @@ static void start_http(void)
         {.uri = "/", .method = HTTP_GET, .handler = h_root},
         {.uri = "/info", .method = HTTP_GET, .handler = h_info},
         {.uri = "/scan", .method = HTTP_GET, .handler = h_scan},
+        {.uri = "/rescan", .method = HTTP_POST, .handler = h_rescan},
         {.uri = "/status", .method = HTTP_GET, .handler = h_status},
         {.uri = "/connect", .method = HTTP_POST, .handler = h_connect},
         {.uri = "/forget", .method = HTTP_POST, .handler = h_forget},
@@ -417,6 +474,7 @@ void provision_run(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     ESP_ERROR_CHECK(esp_wifi_start());
 
+    scan_kick(); /* first list is ready by the time someone has joined and opened the page */
     ESP_ERROR_CHECK(dns_catchall_start());
     start_http();
     touch();

@@ -62,15 +62,28 @@ let busy=false;
 function say(t,k){const m=$('msg');m.textContent=t;m.className=k||'';m.style.display=t?'block':'none'}
 function ssidValue(){return $('net').value===OTHER||$('net').value===''?$('ssid').value:$('net').value}
 async function api(path,opts){const r=await fetch(path,opts);let j={};try{j=await r.json()}catch(e){}return{ok:r.ok,j}}
-async function scan(){
-  const sel=$('net');sel.innerHTML='<option value="">Scanning...</option>';$('rescan').disabled=true;
-  try{
-    const {j}=await api('/scan');const keep=sel.dataset.saved||'';
-    sel.innerHTML='<option value="">Choose a network</option>';
-    (j.networks||[]).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+(n.secure?'':' (open)')+'  '+n.rssi+' dBm';sel.appendChild(o)});
-    const o=document.createElement('option');o.value=OTHER;o.textContent='Hidden network...';sel.appendChild(o);
-    if(keep&&[...sel.options].some(x=>x.value===keep))sel.value=keep;
-  }catch(e){sel.innerHTML='<option value="">Scan failed, use Rescan</option><option value="'+OTHER+'">Hidden network...</option>'}
+function fill(j){
+  const sel=$('net');const keep=sel.value||sel.dataset.saved||'';
+  sel.innerHTML='<option value="">Choose a network</option>';
+  (j.networks||[]).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+(n.secure?'':' (open)')+'  '+n.rssi+' dBm';sel.appendChild(o)});
+  const o=document.createElement('option');o.value=OTHER;o.textContent='Hidden network...';sel.appendChild(o);
+  if(keep&&[...sel.options].some(x=>x.value===keep))sel.value=keep;
+}
+/* The device scans in the background and may drop this phone for a few seconds while it does, so keep asking. */
+async function scan(rescan){
+  const sel=$('net');$('rescan').disabled=true;
+  if(!sel.options.length||rescan)sel.innerHTML='<option value="">Scanning...</option>';
+  let last=null;
+  for(let i=0;i<30;i++){
+    try{
+      const {j}=await (i===0&&rescan?api('/rescan',{method:'POST'}):api('/scan'));
+      last=j;
+      if(!j.scanning)break;
+    }catch(e){}
+    await new Promise(r=>setTimeout(r,1000));
+  }
+  if(last&&!last.scanning){fill(last);if(last.failed&&!(last.networks||[]).length)sel.options[0].textContent='Scan failed, use Rescan'}
+  else sel.innerHTML='<option value="">Scan failed, use Rescan</option><option value="'+OTHER+'">Hidden network...</option>';
   $('rescan').disabled=false;sync();
 }
 function sync(){$('manual').classList.toggle('hide',$('net').value!==OTHER)}
@@ -109,8 +122,8 @@ $('forget').onclick=async()=>{
   try{await api('/forget',{method:'POST'})}catch(e){}
   say('Network forgotten. The device is restarting.','good');
 };
-$('net').onchange=sync;$('rescan').onclick=scan;
-info().then(scan);
+$('net').onchange=sync;$('rescan').onclick=()=>scan(true);
+info().then(()=>scan(false));
 </script>
 </body>
 </html>
